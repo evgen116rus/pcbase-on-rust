@@ -1,0 +1,9 @@
+/target
+*.exe
+*.sqlite3
+*.sqlite3-journal
+*.sqlite3-wal
+*.sqlite3-shm
+pcbase.ini
+exceptions.txt
+/freebuff/
