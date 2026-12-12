@@ -4,6 +4,8 @@
 *.sqlite3-journal
 *.sqlite3-wal
 *.sqlite3-shm
+*.pfx
+*.p12
 pcbase.ini
 exceptions.txt
 /freebuff/

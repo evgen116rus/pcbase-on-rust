@@ -157,11 +157,32 @@ pub fn lower_ascii(s: &str) -> String {
     s.chars().map(|c| if c.is_ascii_uppercase() { c.to_ascii_lowercase() } else { c }).collect()
 }
 
+// Unicode-aware lowercase: lower_ascii keeps Cyrillic uppercase, so a search
+// for "иванов" did not find "Иванов". "ё" and "е" are treated as one letter.
+pub fn lower_text(s: &str) -> String {
+    s.to_lowercase()
+        .chars()
+        .map(|c| if c == 'ё' { 'е' } else { c })
+        .collect()
+}
+
+// Keeps only letters and digits, so "каб. 305", "каб 305" and "каб305" match.
+fn search_key(s: &str) -> String {
+    lower_text(s).chars().filter(|c| c.is_alphanumeric()).collect()
+}
+
 pub fn icontains(hay: &str, needle: &str) -> bool {
     if needle.is_empty() {
         return true;
     }
-    lower_ascii(hay).contains(&lower_ascii(needle))
+    let h = lower_text(hay);
+    let n = lower_text(needle);
+    if h.contains(&n) {
+        return true;
+    }
+    let hk = search_key(&h);
+    let nk = search_key(&n);
+    !nk.is_empty() && hk.contains(&nk)
 }
 
 pub fn iequals(a: &str, b: &str) -> bool {

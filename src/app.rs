@@ -275,9 +275,9 @@ pub fn report_dir() -> std::path::PathBuf {
 }
 
 pub fn refresh_list_keep_selection(keep_row: i32) {
-    crate::actions::fill_filter_combos();
-    crate::actions::apply_filter();
     unsafe {
+        crate::actions::fill_filter_combos();
+        crate::actions::apply_filter();
         let a = app();
         if keep_row >= 0 {
             let mut wanted = None;
@@ -300,27 +300,25 @@ pub fn refresh_list_keep_selection(keep_row: i32) {
                 SendMessageW(a.list, LVM_ENSUREVISIBLE, i, 0);
             }
         }
+        crate::actions::on_selection_changed();
     }
-    crate::actions::on_selection_changed();
 }
 
 pub fn reload_all() {
-    unsafe {
-        let a = app();
+    let a = app();
+    a.rows = db_load_all();
+    let mut changed = false;
+    for i in 0..a.rows.len() {
+        if a.rows[i][COL_NR].is_empty() {
+            let nr = db_next_number();
+            a.rows[i][COL_NR] = nr.to_string();
+            let row = a.rows[i].clone();
+            db_save_user(&row);
+            changed = true;
+        }
+    }
+    if changed {
         a.rows = db_load_all();
-        let mut changed = false;
-        for i in 0..a.rows.len() {
-            if a.rows[i][COL_NR].is_empty() {
-                let nr = db_next_number();
-                a.rows[i][COL_NR] = nr.to_string();
-                let row = a.rows[i].clone();
-                db_save_user(&row);
-                changed = true;
-            }
-        }
-        if changed {
-            a.rows = db_load_all();
-        }
     }
     refresh_list_keep_selection(-1);
 }

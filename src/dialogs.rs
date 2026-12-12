@@ -626,7 +626,7 @@ pub unsafe fn filter_pick_values(slot: usize) {
         std::ptr::null(),
     );
     SendMessageW(list, WM_SETFONT, a.font as usize, 1);
-    let old_list = SetWindowLongPtrW(list, GWLP_WNDPROC, filter_list_proc as usize as isize);
+    let old_list = SetWindowLongPtrW(list, GWLP_WNDPROC, filter_list_proc as *const () as isize);
     SetWindowLongPtrW(list, GWLP_USERDATA, old_list);
     filter_state().list = list;
     let values = filter_state().values.clone();
@@ -709,7 +709,7 @@ fn set_state() -> &'static mut SettingsState {
 
 unsafe fn settings_browse(owner: HWND, edit: HWND, folder: bool) {
     let mut buf = [0u16; 2048];
-    let n = GetWindowTextW(edit, buf.as_mut_ptr(), 2048);
+    GetWindowTextW(edit, buf.as_mut_ptr(), 2048);
     if folder {
         let mut bi: BROWSEINFOW = std::mem::zeroed();
         bi.hwndOwner = owner;
@@ -736,7 +736,6 @@ unsafe fn settings_browse(owner: HWND, edit: HWND, folder: bool) {
             SetWindowTextW(edit, buf.as_ptr());
         }
     }
-    let _ = n;
 }
 
 unsafe extern "system" fn settings_proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
@@ -810,6 +809,10 @@ unsafe extern "system" fn settings_proc(h: HWND, m: u32, w: usize, l: isize) -> 
                     settings_browse(h, set_state().tc, false);
                     0
                 }
+                2030 => {
+                    about_dialog(h);
+                    0
+                }
                 IDOK => {
                     let a = app();
                     let mut set = a.set.clone();
@@ -840,6 +843,134 @@ unsafe extern "system" fn settings_proc(h: HWND, m: u32, w: usize, l: isize) -> 
             0
         }
         _ => DefWindowProcW(h, m, w, l),
+    }
+}
+
+// ---------- about window ----------
+
+unsafe extern "system" fn about_proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
+    match m {
+        WM_ERASEBKGND => {
+            fill_bg(h, w as HDC);
+            return 1;
+        }
+        WM_PAINT => {
+            let mut ps: PAINTSTRUCT = std::mem::zeroed();
+            let dc = BeginPaint(h, &mut ps);
+            fill_bg(h, dc);
+            let a = app();
+            let p = palette(a.dark);
+            let mut rc: RECT = std::mem::zeroed();
+            GetClientRect(h, &mut rc);
+            SetBkMode(dc, TRANSPARENT as i32);
+            let lines = [
+                (a.font_bold, p.text, 30, 32),
+                (a.font, p.text2, 78, 20),
+                (a.font, p.text2, 108, 20),
+            ];
+            for (i, (font, color, top, height)) in lines.iter().enumerate() {
+                SelectObject(dc, *font as *mut _);
+                SetTextColor(dc, *color);
+                let text = match i {
+                    0 => "База компьютеров (AIDA64)".to_string(),
+                    1 => format!("Версия {}", env!("CARGO_PKG_VERSION")),
+                    _ => "©evgen116rus".to_string(),
+                };
+                let mut wt = wz(&text);
+                let mut r = RECT { left: 16, top: *top, right: rc.right - 16, bottom: *top + *height };
+                DrawTextW(dc, wt.as_mut_ptr(), -1, &mut r, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
+            }
+            EndPaint(h, &ps);
+            return 0;
+        }
+        WM_DRAWITEM => {
+            let di = &*(l as *const DRAWITEMSTRUCT);
+            draw_owner_button(di);
+            return 1;
+        }
+        WM_CTLCOLORSTATIC | WM_CTLCOLORBTN | WM_CTLCOLOREDIT => {
+            let b = on_ctl_color(w as HDC, l as HWND, m);
+            if !b.is_null() {
+                return b as isize;
+            }
+            DefWindowProcW(h, m, w, l)
+        }
+        WM_COMMAND => {
+            let id = loword(w) as i32;
+            if id == IDOK || id == IDCANCEL {
+                DestroyWindow(h);
+                return 0;
+            }
+            DefWindowProcW(h, m, w, l)
+        }
+        WM_CLOSE => {
+            DestroyWindow(h);
+            0
+        }
+        _ => DefWindowProcW(h, m, w, l),
+    }
+}
+
+pub unsafe fn about_dialog(owner: HWND) {
+    register_class("PcAbout", Some(about_proc));
+    let a = app();
+    let mut rc = RECT { left: 0, top: 0, right: 380, bottom: 220 };
+    AdjustWindowRect(&mut rc, WS_CAPTION | WS_SYSMENU, 0);
+    let ww = rc.right - rc.left;
+    let wh = rc.bottom - rc.top;
+    let h = CreateWindowExW(
+        WS_EX_DLGMODALFRAME,
+        wz("PcAbout").as_ptr(),
+        wz("О программе").as_ptr(),
+        WS_POPUP | WS_CAPTION | WS_SYSMENU,
+        0,
+        0,
+        ww,
+        wh,
+        owner,
+        std::ptr::null_mut(),
+        a.hinst,
+        std::ptr::null(),
+    );
+    if h.is_null() {
+        return;
+    }
+    set_dark_title(h, a.dark);
+    let bw = wz("OK");
+    let ok = CreateWindowExW(
+        0,
+        wz("BUTTON").as_ptr(),
+        bw.as_ptr(),
+        WS_CHILD | WS_VISIBLE | BS_OWNERDRAW as u32,
+        150,
+        160,
+        80,
+        30,
+        h,
+        IDOK as usize as *mut _,
+        a.hinst,
+        std::ptr::null(),
+    );
+    SendMessageW(ok, WM_SETFONT, a.font as usize, 1);
+    let mut orc: RECT = std::mem::zeroed();
+    GetWindowRect(owner, &mut orc);
+    SetWindowPos(
+        h,
+        std::ptr::null_mut(),
+        (orc.left + orc.right) / 2 - ww / 2,
+        (orc.top + orc.bottom) / 2 - wh / 2,
+        0,
+        0,
+        SWP_NOSIZE | SWP_NOZORDER,
+    );
+    EnableWindow(owner, 0);
+    ShowWindow(h, SW_SHOW);
+    SetFocus(ok);
+    let quit = modal_loop(h);
+    EnableWindow(owner, 1);
+    SetActiveWindow(owner);
+    if quit {
+        PostQuitMessage(0);
     }
 }
 
@@ -877,17 +1008,15 @@ pub unsafe fn settings_dialog() {
     ];
     let mut y = 14;
     let mut edits: Vec<HWND> = Vec::new();
-    let mut brows: Vec<HWND> = Vec::new();
-    for (idx, (txt, val, id_browse)) in [
-        ("Папка репортов:", &a.set.report_dir, 2011),
-        ("Скрипт report2.cmd:", &a.set.script_path, 2012),
-        ("Скрипт ad_lookup.ps1:", &a.set.ad_script, 2013),
-        ("Total Commander:", &a.set.tc_path, 2014),
+    for (idx, (val, id_browse)) in [
+        (&a.set.report_dir, 2011),
+        (&a.set.script_path, 2012),
+        (&a.set.ad_script, 2013),
+        (&a.set.tc_path, 2014),
     ]
     .into_iter()
     .enumerate()
     {
-        let _ = txt;
         let vw = wz(val);
         let e = CreateWindowExW(0, wz("EDIT").as_ptr(), vw.as_ptr(), WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL as u32, 170, y, 380, 24, h, (2001 + idx) as usize as *mut _, a.hinst, std::ptr::null());
         SendMessageW(e, WM_SETFONT, a.font as usize, 1);
@@ -895,7 +1024,6 @@ pub unsafe fn settings_dialog() {
         let bw = wz("Обзор...");
         let b = CreateWindowExW(0, wz("BUTTON").as_ptr(), bw.as_ptr(), WS_CHILD | WS_VISIBLE | BS_OWNERDRAW as u32, 560, y, 90, 24, h, id_browse as usize as *mut _, a.hinst, std::ptr::null());
         SendMessageW(b, WM_SETFONT, a.font as usize, 1);
-        brows.push(b);
         y += 34;
     }
     let light = CreateWindowExW(0, wz("BUTTON").as_ptr(), wz("Светлая").as_ptr(), WS_CHILD | WS_VISIBLE | BS_OWNERDRAW as u32 | WS_GROUP, 170, y, 100, 22, h, 2021usize as *mut _, a.hinst, std::ptr::null());
@@ -913,8 +1041,8 @@ pub unsafe fn settings_dialog() {
     SendMessageW(autob, WM_SETFONT, a.font as usize, 1);
     CHK_AUTO = a.set.auto_check;
     y += 40;
-    for (id, text, x) in [(IDOK, "OK", 480), (IDCANCEL, "Отмена", 570)] {
-        let b = CreateWindowExW(0, wz("BUTTON").as_ptr(), wz(text).as_ptr(), WS_CHILD | WS_VISIBLE | BS_OWNERDRAW as u32, x, y, 80, 28, h, id as usize as *mut _, a.hinst, std::ptr::null());
+    for (id, text, x, bw) in [(IDOK, "OK", 480, 80), (IDCANCEL, "Отмена", 570, 80), (2030, "О программе", 170, 140)] {
+        let b = CreateWindowExW(0, wz("BUTTON").as_ptr(), wz(text).as_ptr(), WS_CHILD | WS_VISIBLE | BS_OWNERDRAW as u32, x, y, bw, 28, h, id as usize as *mut _, a.hinst, std::ptr::null());
         SendMessageW(b, WM_SETFONT, a.font as usize, 1);
     }
     SETTINGS = Some(SettingsState {
@@ -954,5 +1082,4 @@ pub unsafe fn settings_dialog() {
         apply_theme();
         app().set.save();
     }
-    let _ = brows;
 }

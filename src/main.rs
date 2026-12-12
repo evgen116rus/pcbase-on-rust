@@ -24,7 +24,6 @@ use windows_sys::Win32::System::Diagnostics::Debug::MessageBeep;
 const SS_LEFT: u32 = 0;
 const SS_CENTERIMAGE: u32 = 0x200;
 const SS_ENDELLIPSIS: u32 = 0x4000;
-use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use app::*;
@@ -49,10 +48,9 @@ fn icon_load(hinst: HINSTANCE) -> HICON {
 fn sub_item_from_point(item: i32, pt: POINT) -> i32 {
     unsafe {
         let a = app();
+        let _ = item;
         let mut rc: RECT = std::mem::zeroed();
-        let lvi = LVITEMW { mask: LVIF_STATE, iItem: item, ..std::mem::zeroed() };
         SendMessageW(a.list, LVM_GETITEMRECT, 0, &mut rc as *mut _ as isize);
-        let _ = lvi;
         let mut scroll_pos = 0;
         let mut si: SCROLLINFO = std::mem::zeroed();
         si.cbSize = std::mem::size_of::<SCROLLINFO>() as u32;
@@ -119,8 +117,182 @@ fn copy_row() {
     }
 }
 
+fn selected_display_index() -> i32 {
+    unsafe {
+        let a = app();
+        SendMessageW(a.list, LVM_GETNEXTITEM, usize::MAX, LVNI_SELECTED as isize) as i32
+    }
+}
+
+fn select_display_index(idx: usize) {
+    unsafe {
+        let a = app();
+        if a.view.is_empty() {
+            return;
+        }
+        let i = idx.min(a.view.len() - 1);
+        let clear = LVITEMW {
+            mask: LVIF_STATE,
+            iItem: -1,
+            state: 0,
+            stateMask: LVIS_SELECTED as u32,
+            ..std::mem::zeroed()
+        };
+        SendMessageW(a.list, LVM_SETITEMSTATE, usize::MAX, &clear as *const _ as isize);
+        let item = LVITEMW {
+            mask: LVIF_STATE,
+            iItem: i as i32,
+            state: (LVIS_SELECTED | LVIS_FOCUSED) as u32,
+            stateMask: (LVIS_SELECTED | LVIS_FOCUSED) as u32,
+            ..std::mem::zeroed()
+        };
+        SendMessageW(a.list, LVM_SETITEMSTATE, i, &item as *const _ as isize);
+        SendMessageW(a.list, LVM_ENSUREVISIBLE, i, 0);
+    }
+}
+
+fn page_rows() -> usize {
+    unsafe {
+        let a = app();
+        let mut rc: RECT = std::mem::zeroed();
+        GetClientRect(a.list, &mut rc);
+        let mut ir: RECT = std::mem::zeroed();
+        if SendMessageW(a.list, LVM_GETITEMRECT, 0, &mut ir as *mut _ as isize) == 0 || ir.bottom <= ir.top {
+            return 10;
+        }
+        let row_h = (ir.bottom - ir.top).max(1);
+        (((rc.bottom - rc.top).max(1) / row_h).max(1)) as usize
+    }
+}
+
+// Fields and controls in the Tab order. The controls have no WS_TABSTOP and
+// the window is not a dialog, so the order is kept here.
+fn tab_controls() -> Vec<HWND> {
+    unsafe {
+        let a = app();
+        let mut v: Vec<HWND> = Vec::new();
+        for h in [a.search, a.filter[0], a.filter[1], a.filter[2], a.filter_btn[0], a.filter_btn[1], a.filter_btn[2], a.list]
+            .iter()
+            .copied()
+        {
+            if !h.is_null() {
+                v.push(h);
+            }
+        }
+        for e in a.edits.iter() {
+            if !e.is_null() {
+                v.push(*e);
+            }
+        }
+        for id in [IDC_SAVE, IDC_ADD, IDC_DEL, IDC_RESET, IDC_SETTINGS] {
+            let h = GetDlgItem(a.main, id);
+            if !h.is_null() {
+                v.push(h);
+            }
+        }
+        v
+    }
+}
+
+fn focus_next(back: bool) {
+    unsafe {
+        let v = tab_controls();
+        let n = v.len();
+        if n == 0 {
+            return;
+        }
+        let focus = GetFocus();
+        let start = match v.iter().position(|&x| x == focus) {
+            Some(i) => i,
+            None => {
+                SetFocus(v[0]);
+                return;
+            }
+        };
+        for k in 1..=n {
+            let j = if back { (start + n - k) % n } else { (start + k) % n };
+            let cand = v[j];
+            if cand == focus {
+                continue;
+            }
+            if IsWindowVisible(cand) != 0 && IsWindowEnabled(cand) != 0 {
+                SetFocus(cand);
+                return;
+            }
+        }
+    }
+}
+
+// Keys of the table. Works when the list has the focus and when the main
+// window itself has it. Returns true when the key is used.
+fn table_key(vk: usize, shift: bool, ctrl: bool) -> bool {
+    unsafe {
+        if ctrl && (vk == 'C' as usize || vk == 'c' as usize) {
+            if shift {
+                copy_row();
+            } else {
+                copy_cell();
+            }
+            return true;
+        }
+        if ctrl && (vk == 'A' as usize || vk == 'a' as usize) {
+            let a = app();
+            for i in 0..a.view.len() {
+                let item = LVITEMW {
+                    mask: LVIF_STATE,
+                    iItem: i as i32,
+                    state: LVIS_SELECTED as u32,
+                    stateMask: LVIS_SELECTED as u32,
+                    ..std::mem::zeroed()
+                };
+                SendMessageW(a.list, LVM_SETITEMSTATE, i, &item as *const _ as isize);
+            }
+            return true;
+        }
+        if vk == VK_DELETE as usize {
+            SendMessageW(app().main, WM_COMMAND, IDC_DEL as usize, 0);
+            return true;
+        }
+        if vk == VK_F5 as usize {
+            reload_all();
+            return true;
+        }
+        if vk == VK_RETURN as usize {
+            SendMessageW(app().main, WM_COMMAND, IDC_OPEN_REPORT as usize, 0);
+            return true;
+        }
+        if vk == VK_HOME as usize {
+            select_display_index(0);
+            return true;
+        }
+        if vk == VK_END as usize {
+            let n = app().view.len();
+            select_display_index(n.saturating_sub(1));
+            return true;
+        }
+        if vk == VK_PRIOR as usize || vk == VK_NEXT as usize {
+            let cur = selected_display_index().max(0) as usize;
+            let per = page_rows();
+            if vk == VK_PRIOR as usize {
+                select_display_index(cur.saturating_sub(per));
+            } else {
+                select_display_index(cur + per);
+            }
+            return true;
+        }
+        if vk == VK_TAB as usize {
+            focus_next(shift);
+            return true;
+        }
+        false
+    }
+}
+
 unsafe extern "system" fn list_proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
     match m {
+        WM_LBUTTONDOWN | WM_RBUTTONDOWN => {
+            SetFocus(h);
+        }
         WM_MOUSEMOVE => {
             let x = (l as u32 & 0xFFFF) as i16 as i32;
             let y = ((l as u32 >> 16) & 0xFFFF) as i16 as i32;
@@ -137,41 +309,10 @@ unsafe extern "system" fn list_proc(h: HWND, m: u32, w: usize, l: isize) -> isiz
                 }
             }
         }
-        WM_KEYDOWN => {
+        WM_KEYDOWN | WM_SYSKEYDOWN => {
             let ctrl = (GetKeyState(VK_CONTROL as i32) as u16) & 0x8000 != 0;
             let shift = (GetKeyState(VK_SHIFT as i32) as u16) & 0x8000 != 0;
-            if ctrl && (w == 'C' as usize || w == 'c' as usize) {
-                if shift {
-                    copy_row();
-                } else {
-                    copy_cell();
-                }
-                return 0;
-            }
-            if w == VK_DELETE as usize {
-                SendMessageW(app().main, WM_COMMAND, IDC_DEL as usize, 0);
-                return 0;
-            }
-            if w == VK_F5 as usize {
-                reload_all();
-                return 0;
-            }
-            if w == VK_RETURN as usize {
-                SendMessageW(app().main, WM_COMMAND, IDC_OPEN_REPORT as usize, 0);
-                return 0;
-            }
-            if ctrl && (w == 'A' as usize || w == 'a' as usize) {
-                let a = app();
-                for i in 0..a.view.len() {
-                    let item = LVITEMW {
-                        mask: LVIF_STATE,
-                        iItem: i as i32,
-                        state: LVIS_SELECTED as u32,
-                        stateMask: LVIS_SELECTED as u32,
-                        ..std::mem::zeroed()
-                    };
-                    SendMessageW(a.list, LVM_SETITEMSTATE, i, &item as *const _ as isize);
-                }
+            if table_key(w, shift, ctrl) {
                 return 0;
             }
         }
@@ -194,9 +335,7 @@ unsafe extern "system" fn list_proc(h: HWND, m: u32, w: usize, l: isize) -> isiz
                 }
                 if hit < 0 {
                     let mut rc0: RECT = std::mem::zeroed();
-                    let item = LVITEMW { iItem: 0, ..std::mem::zeroed() };
                     if SendMessageW(a.list, LVM_GETITEMRECT, 0, &mut rc0 as *mut _ as isize) != 0 {
-                        let _ = item;
                         let item_h = rc0.bottom - rc0.top;
                         if item_h > 0 {
                             let top_idx = SendMessageW(a.list, LVM_GETTOPINDEX, 0, 0) as i32;
@@ -546,6 +685,14 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: usize, l: isize) -> isiz
             }
             if w == IDT_PROG {
                 actions::job_tick();
+                return 0;
+            }
+            DefWindowProcW(h, m, w, l)
+        }
+        WM_KEYDOWN => {
+            let ctrl = (GetKeyState(VK_CONTROL as i32) as u16) & 0x8000 != 0;
+            let shift = (GetKeyState(VK_SHIFT as i32) as u16) & 0x8000 != 0;
+            if table_key(w, shift, ctrl) {
                 return 0;
             }
             DefWindowProcW(h, m, w, l)
@@ -905,7 +1052,7 @@ fn create_controls(h: HWND) {
             SendMessageW(a.filter[i], WM_SETFONT, a.font as usize, 1);
             let no_theme = wz(" ");
             SetWindowTheme(a.filter[i], no_theme.as_ptr(), no_theme.as_ptr());
-            let old_combo = SetWindowLongPtrW(a.filter[i], GWLP_WNDPROC, combo_proc as usize as isize);
+            let old_combo = SetWindowLongPtrW(a.filter[i], GWLP_WNDPROC, combo_proc as *const () as isize);
             SetWindowLongPtrW(a.filter[i], GWLP_USERDATA, old_combo);
             a.filter_btn[i] = make_button(h, IDC_FVAL1 + i as i32, "\u{25BE}");
         }
@@ -940,12 +1087,12 @@ fn create_controls(h: HWND) {
             col.iSubItem = c as i32;
             SendMessageW(a.list, LVM_INSERTCOLUMNW, c, &mut col as *mut _ as isize);
         }
-        let old = SetWindowLongPtrW(a.list, GWLP_WNDPROC, list_proc as usize as isize);
+        let old = SetWindowLongPtrW(a.list, GWLP_WNDPROC, list_proc as *const () as isize);
         SetWindowLongPtrW(a.list, GWLP_USERDATA, old);
         let header = SendMessageW(a.list, LVM_GETHEADER, 0, 0) as HWND;
         if !header.is_null() {
             SendMessageW(header, WM_SETFONT, a.font as usize, 1);
-            let old_header = SetWindowLongPtrW(header, GWLP_WNDPROC, header_proc as usize as isize);
+            let old_header = SetWindowLongPtrW(header, GWLP_WNDPROC, header_proc as *const () as isize);
             SetWindowLongPtrW(header, GWLP_USERDATA, old_header);
         }
 
@@ -1017,7 +1164,7 @@ fn create_controls(h: HWND) {
         SendMessageW(a.progress, PBM_SETRANGE32, 0, 1);
         let dense = wz(" ");
         SetWindowTheme(a.progress, dense.as_ptr(), dense.as_ptr());
-        let old_prog = SetWindowLongPtrW(a.progress, GWLP_WNDPROC, progress_proc as usize as isize);
+        let old_prog = SetWindowLongPtrW(a.progress, GWLP_WNDPROC, progress_proc as *const () as isize);
         SetWindowLongPtrW(a.progress, GWLP_USERDATA, old_prog);
     }
 }
@@ -1194,6 +1341,7 @@ fn main() {
             };
             SendMessageW(app().list, LVM_SETITEMSTATE, 0, &item as *const _ as isize);
             actions::on_selection_changed();
+            SetFocus(app().list);
         }
 
         ShowWindow(main, SW_SHOWMAXIMIZED);
@@ -1201,6 +1349,13 @@ fn main() {
 
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+            // The window is not a dialog, so Tab is handled here: it works from
+            // every control, not only from the list.
+            if msg.message == WM_KEYDOWN && msg.wParam == VK_TAB as usize {
+                let shift = (GetKeyState(VK_SHIFT as i32) as u16) & 0x8000 != 0;
+                focus_next(shift);
+                continue;
+            }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }

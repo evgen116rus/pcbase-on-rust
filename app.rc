@@ -1,5 +1,36 @@
+#pragma code_page(65001)
 #include <windows.h>
 
 1 RT_MANIFEST "app.manifest"
 APPICON ICON "app.ico"
 1 ICON "app.ico"
+
+1 VERSIONINFO
+FILEVERSION 1,3,1,0
+PRODUCTVERSION 1,3,1,0
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "041904B0"
+        BEGIN
+            VALUE "CompanyName", "evgen116rus"
+            VALUE "FileDescription", "База компьютеров (AIDA64)"
+            VALUE "FileVersion", "1.3.1.0"
+            VALUE "InternalName", "pcbase"
+            VALUE "LegalCopyright", "evgen116rus"
+            VALUE "OriginalFilename", "pcbase.exe"
+            VALUE "ProductName", "База компьютеров"
+            VALUE "ProductVersion", "1.3.1.0"
+            VALUE "LegalTrademarks", "evgen116rus"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x419, 1200
+    END
+END
