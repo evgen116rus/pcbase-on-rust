@@ -3,6 +3,7 @@
 
 use std::ffi::OsStr;
 use std::fs;
+use std::io::Write;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -14,6 +15,8 @@ use windows_sys::Win32::Globalization::*;
 use windows_sys::Win32::Storage::FileSystem::*;
 use windows_sys::Win32::System::Console::{GetStdHandle, STD_INPUT_HANDLE};
 use windows_sys::Win32::System::LibraryLoader::GetModuleFileNameW;
+use windows_sys::Win32::Networking::WinHttp::*;
+use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 use windows_sys::Win32::System::Threading::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -436,6 +439,144 @@ pub fn run_process(cmd_line: &str, show_window: bool, timeout_ms: u32, work_dir:
     }
 }
 
+// ---------- error log (pcbase.log next to exe) ----------
+
+// One line: local time and the text. The file is dropped when it reaches 1 MB,
+// so it can stay next to the exe for a long time.
+pub fn log_line(text: &str) {
+    let path = join_path(&exe_dir(), "pcbase.log");
+    if fs::metadata(&path).map(|m| m.len() > 1_000_000).unwrap_or(false) {
+        let _ = fs::remove_file(&path);
+    }
+    let mut st: SYSTEMTIME = unsafe { std::mem::zeroed() };
+    unsafe { GetLocalTime(&mut st) };
+    let stamp = format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = f.write_all(format!("{} {}\r\n", stamp, text).as_bytes());
+    }
+}
+
+pub fn log_error(what: &str, text: &str) {
+    log_line(&format!("ОШИБКА [{}] {}", what, text));
+}
+
+// ---------- update check ----------
+
+pub static UPDATE_TAG: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+// "1.3.2" is newer than "1.3.1".
+fn version_parts(s: &str) -> Vec<u32> {
+    s.trim_start_matches('v')
+        .split('.')
+        .map(|p| p.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().unwrap_or(0))
+        .collect()
+}
+
+pub fn version_newer(remote: &str, current: &str) -> bool {
+    let r = version_parts(remote);
+    let c = version_parts(current);
+    for i in 0..3 {
+        let a = r.get(i).copied().unwrap_or(0);
+        let b = c.get(i).copied().unwrap_or(0);
+        if a != b {
+            return a > b;
+        }
+    }
+    false
+}
+
+// Reads the tag name of the latest GitHub release. Runs on a worker thread.
+pub fn latest_release_tag() -> Option<String> {
+    unsafe {
+        let agent = wz("pcbase");
+        let session = WinHttpOpen(agent.as_ptr(), 0, std::ptr::null(), std::ptr::null(), 0);
+        if session.is_null() {
+            return None;
+        }
+        WinHttpSetTimeouts(session, 3000, 3000, 3000, 5000);
+        let host = wz("api.github.com");
+        let mut tag = None;
+        let conn = WinHttpConnect(session, host.as_ptr(), 443, 0);
+        if !conn.is_null() {
+            let path = wz("/repos/evgen116rus/pcbase-on-rust/releases/latest");
+            let verb = wz("GET");
+            let req = WinHttpOpenRequest(conn, verb.as_ptr(), path.as_ptr(), std::ptr::null(), std::ptr::null(), std::ptr::null(), 0x0080_0000);
+            if !req.is_null() {
+                let headers = wz("User-Agent: pcbase\r\nAccept: application/vnd.github+json\r\n");
+                if WinHttpSendRequest(req, headers.as_ptr(), u32::MAX, std::ptr::null(), 0, 0, 0) != 0
+                    && WinHttpReceiveResponse(req, std::ptr::null_mut()) != 0
+                {
+                    let mut body: Vec<u8> = Vec::new();
+                    loop {
+                        let mut avail: u32 = 0;
+                        if WinHttpQueryDataAvailable(req, &mut avail) == 0 || avail == 0 {
+                            break;
+                        }
+                        let mut buf = vec![0u8; avail as usize];
+                        let mut got: u32 = 0;
+                        if WinHttpReadData(req, buf.as_mut_ptr() as *mut _, avail, &mut got) == 0 || got == 0 {
+                            break;
+                        }
+                        body.extend_from_slice(&buf[..got as usize]);
+                        if body.len() > 65536 {
+                            break;
+                        }
+                    }
+                    let text = String::from_utf8_lossy(&body).into_owned();
+                    if let Some(p) = text.find("\"tag_name\":") {
+                        let rest = &text[p + 11..];
+                        if let Some(a) = rest.find('"') {
+                            if let Some(b) = rest[a + 1..].find('"') {
+                                let name = rest[a + 1..a + 1 + b].trim().to_string();
+                                if !name.is_empty() {
+                                    tag = Some(name);
+                                }
+                            }
+                        }
+                    }
+                }
+                WinHttpCloseHandle(req);
+            }
+            WinHttpCloseHandle(conn);
+        }
+        WinHttpCloseHandle(session);
+        tag
+    }
+}
+
+// ---------- saved filter sets ----------
+
+#[derive(Clone, Default)]
+pub struct FilterSet {
+    pub name: String,
+    pub search: String,
+    pub cols: [i32; 3],
+    // Values are joined with ';', fields in the ini are joined with '|'.
+    pub vals: [String; 3],
+}
+
+fn encode_filter_set(s: &FilterSet) -> String {
+    format!(
+        "{}|{}|{}|{}|{}|{}|{}|{}",
+        s.name, s.search, s.cols[0], s.vals[0], s.cols[1], s.vals[1], s.cols[2], s.vals[2]
+    )
+    .replace(['\r', '\n'], " ")
+}
+
+fn decode_filter_set(v: &str) -> Option<FilterSet> {
+    let p: Vec<&str> = v.split('|').collect();
+    if p.len() < 8 {
+        return None;
+    }
+    let num = |x: &str| x.trim().parse::<i32>().unwrap_or(-1);
+    Some(FilterSet {
+        name: p[0].to_string(),
+        search: p[1].to_string(),
+        cols: [num(p[2]), num(p[4]), num(p[6])],
+        vals: [p[3].to_string(), p[5].to_string(), p[7].to_string()],
+    })
+}
+
 // ---------- app settings (pcbase.ini next to exe) ----------
 
 #[derive(Clone)]
@@ -450,6 +591,7 @@ pub struct Settings {
     pub win_rect: (i32, i32, i32, i32),
     pub has_rect: bool,
     pub cols: Vec<i32>,
+    pub sets: Vec<FilterSet>,
 }
 
 impl Default for Settings {
@@ -465,6 +607,7 @@ impl Default for Settings {
             win_rect: (0, 0, 0, 0),
             has_rect: false,
             cols: Vec::new(),
+            sets: Vec::new(),
         }
     }
 }
@@ -509,6 +652,13 @@ impl Settings {
         for s in split_str(&get("cols", ","), ',', false) {
             self.cols.push(s.trim().parse().unwrap_or(0));
         }
+        self.sets.clear();
+        let count: usize = get("sets", "0").trim().parse().unwrap_or(0);
+        for i in 0..count {
+            if let Some(s) = decode_filter_set(&get(&format!("set{}", i), "")) {
+                self.sets.push(s);
+            }
+        }
     }
 
     pub fn save(&self) {
@@ -532,6 +682,10 @@ impl Settings {
         }
         let cols: Vec<String> = self.cols.iter().map(|c| c.to_string()).collect();
         pairs.push(("cols".into(), cols.join(",")));
+        pairs.push(("sets".into(), self.sets.len().to_string()));
+        for (i, s) in self.sets.iter().enumerate() {
+            pairs.push((format!("set{}", i), encode_filter_set(s)));
+        }
 
         let mut seen: Vec<String> = Vec::new();
         let mut out = String::from("[main]\r\n");

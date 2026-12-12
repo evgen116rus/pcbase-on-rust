@@ -57,6 +57,7 @@ pub const IDC_DEL: i32 = 1014;
 pub const IDC_STATUS: i32 = 1015;
 pub const IDC_DETAILS: i32 = 1016;
 pub const IDC_PROGRESS: i32 = 1017;
+pub const IDC_SETS: i32 = 1018;
 pub const IDC_E_DEPT: i32 = 1030;
 pub const IDC_E_FIO: i32 = 1031;
 pub const IDC_E_POS: i32 = 1032;
@@ -72,6 +73,7 @@ pub const IDC_GRP_DETAILS: i32 = 1040;
 pub const IDT_AUTO: usize = 1;
 pub const IDT_PROG: usize = 2;
 pub const WM_APP_AUTO_DONE: u32 = WM_APP + 1;
+pub const WM_APP_UPDATE: u32 = WM_APP + 2;
 
 pub struct JobShared {
     pub names: Vec<String>,
@@ -679,6 +681,8 @@ pub fn dlg_item(h: HWND, id: i32) -> HWND {
 }
 
 pub fn show_message(text: &str, title: &str, flags: u32) {
+    // Every message goes to pcbase.log too, so a problem on another PC can be read later.
+    log_line(&format!("{}: {}", title, text));
     unsafe {
         let a = app();
         let t = wz(text);

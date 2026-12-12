@@ -71,6 +71,110 @@ pub unsafe fn update_filter_buttons() {
     }
 }
 
+// ---------- saved filter sets ----------
+
+pub unsafe fn apply_filter_set(idx: usize) {
+    let a = app();
+    let Some(s) = a.set.sets.get(idx).cloned() else {
+        return;
+    };
+    set_text(a.search, &s.search);
+    for i in 0..3 {
+        a.filter_col[i] = s.cols[i];
+        a.filter_vals[i] = s.vals[i].split(';').filter(|v| !v.is_empty()).map(|v| v.to_string()).collect();
+        let sel = if s.cols[i] >= 0 { s.cols[i] + 1 } else { 0 };
+        SendMessageW(a.filter[i], CB_SETCURSEL, sel as usize, 0);
+    }
+    update_filter_buttons();
+    apply_filter();
+    status(&format!("Набор фильтров: {}", s.name));
+}
+
+pub unsafe fn save_filter_set() {
+    let a = app();
+    let mut name = String::new();
+    if !dialogs::prompt_text("Наборы фильтров", "Название набора:", &mut name) {
+        return;
+    }
+    let name = trim(&name);
+    if name.is_empty() {
+        return;
+    }
+    let mut vals = [String::new(), String::new(), String::new()];
+    for i in 0..3 {
+        let joined: Vec<String> = a.filter_vals[i].iter().cloned().collect();
+        vals[i] = joined.join(";");
+    }
+    let set = FilterSet {
+        name: name.clone(),
+        search: get_text(a.search),
+        cols: a.filter_col,
+        vals,
+    };
+    match a.set.sets.iter().position(|s| s.name.eq_ignore_ascii_case(&name)) {
+        Some(p) => a.set.sets[p] = set,
+        None => a.set.sets.push(set),
+    }
+    a.set.save();
+    status(&format!("Набор сохранён: {}", name));
+}
+
+// Menu under the button: the saved sets, then save and delete.
+pub unsafe fn filter_sets_menu() {
+    let a = app();
+    let menu = CreatePopupMenu();
+    if menu.is_null() {
+        return;
+    }
+    for (i, s) in a.set.sets.iter().enumerate() {
+        let t = wz(&s.name);
+        AppendMenuW(menu, MF_STRING, 5000 + i, t.as_ptr());
+    }
+    if a.set.sets.is_empty() {
+        let t = wz("Нет сохранённых наборов");
+        AppendMenuW(menu, MF_STRING | MF_GRAYED, 5000, t.as_ptr());
+    }
+    AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+    let t = wz("Сохранить текущий набор...");
+    AppendMenuW(menu, MF_STRING, 5100, t.as_ptr());
+    if !a.set.sets.is_empty() {
+        let t = wz("Удалить набор...");
+        AppendMenuW(menu, MF_STRING, 5101, t.as_ptr());
+    }
+    let mut rc: RECT = std::mem::zeroed();
+    GetWindowRect(GetDlgItem(a.main, IDC_SETS), &mut rc);
+    let cmd = TrackPopupMenu(menu, TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RETURNCMD, rc.left, rc.bottom, 0, a.main, std::ptr::null()) as i32;
+    DestroyMenu(menu);
+    match cmd {
+        c if (5000..5100).contains(&c) => apply_filter_set((c - 5000) as usize),
+        5100 => save_filter_set(),
+        5101 => delete_filter_set_menu(),
+        _ => {}
+    }
+}
+
+unsafe fn delete_filter_set_menu() {
+    let a = app();
+    let menu = CreatePopupMenu();
+    if menu.is_null() {
+        return;
+    }
+    for (i, s) in a.set.sets.iter().enumerate() {
+        let t = wz(&format!("Удалить: {}", s.name));
+        AppendMenuW(menu, MF_STRING, 5200 + i, t.as_ptr());
+    }
+    let mut rc: RECT = std::mem::zeroed();
+    GetWindowRect(GetDlgItem(a.main, IDC_SETS), &mut rc);
+    let cmd = TrackPopupMenu(menu, TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RETURNCMD, rc.left, rc.bottom, 0, a.main, std::ptr::null()) as i32;
+    DestroyMenu(menu);
+    let idx = (cmd - 5200) as usize;
+    if (5200..5300).contains(&cmd) && idx < a.set.sets.len() {
+        let name = a.set.sets.remove(idx).name;
+        a.set.save();
+        status(&format!("Набор удалён: {}", name));
+    }
+}
+
 pub unsafe fn fill_filter_combos() {
     let a = app();
     for i in 0..3 {

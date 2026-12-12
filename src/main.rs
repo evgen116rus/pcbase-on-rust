@@ -184,7 +184,7 @@ fn tab_controls() -> Vec<HWND> {
                 v.push(*e);
             }
         }
-        for id in [IDC_SAVE, IDC_ADD, IDC_DEL, IDC_RESET, IDC_SETTINGS] {
+        for id in [IDC_SAVE, IDC_ADD, IDC_DEL, IDC_SETS, IDC_RESET, IDC_SETTINGS] {
             let h = GetDlgItem(a.main, id);
             if !h.is_null() {
                 v.push(h);
@@ -514,13 +514,14 @@ fn layout(h: HWND) {
         place(GetDlgItem(h, 3001), pad, y + 3, 52, 20);
         place(a.search, pad + 54, y, 210, 24);
         let fx = pad + 54 + 210 + 8;
-        let slot_w = (width - pad * 2 - (fx - pad) - 90 - 8) / 3;
+        let slot_w = (width - pad * 2 - (fx - pad) - 90 - 8 - 96) / 3;
         for i in 0..3 {
             let x = fx + i as i32 * (slot_w + 4);
             place(a.filter[i], x, y, slot_w - 34, 24);
             place(a.filter_btn[i], x + slot_w - 32, y, 32, 24);
         }
         place(GetDlgItem(h, IDC_RESET), width - pad - 80, y, 80, 24);
+        place(GetDlgItem(h, IDC_SETS), width - pad - 80 - 96, y, 90, 24);
         y += 30;
 
         let status_h = 28;
@@ -923,6 +924,10 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: usize, l: isize) -> isiz
                     actions::delete_selected();
                     return 0;
                 }
+                IDC_SETS => {
+                    actions::filter_sets_menu();
+                    return 0;
+                }
                 IDC_RESET => {
                     let a = app();
                     set_text(a.search, "");
@@ -961,6 +966,16 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: usize, l: isize) -> isiz
             }
             DefWindowProcW(h, m, w, l)
         }
+        WM_APP_UPDATE => {
+            let tag = UPDATE_TAG.lock().ok().and_then(|g| g.clone());
+            if let Some(tag) = tag {
+                let remote = tag.trim_start_matches('v').to_string();
+                if version_newer(&remote, env!("CARGO_PKG_VERSION")) {
+                    status(&format!("Доступна новая версия {}", remote));
+                }
+            }
+            0
+        }
         WM_CLOSE => {
             DestroyWindow(h);
             0
@@ -990,6 +1005,7 @@ fn create_controls(h: HWND) {
         let a = app();
         let inst = a.hinst;
         make_button(h, IDC_SETTINGS, "Настройки");
+        make_button(h, IDC_SETS, "Наборы");
 
         let b1 = [IDC_REP_SEL, IDC_REP_ALL, IDC_IMP_REPORTS, IDC_PING_SEL, IDC_PING_ALL, IDC_UPTIME, IDC_AD];
         let t1 = [
@@ -1185,6 +1201,11 @@ unsafe fn enable_dark_app_mode() {
 }
 
 fn main() {
+    // A crash writes the reason to pcbase.log, so a problem on another PC can be read later.
+    std::panic::set_hook(Box::new(|info| {
+        log_error("panic", &info.to_string());
+    }));
+    log_line(&format!("Запуск pcbase {} ({})", env!("CARGO_PKG_VERSION"), exe_dir().to_string_lossy()));
     unsafe {
         UI_THREAD_ID.store(GetCurrentThreadId(), Ordering::SeqCst);
         let hinst = GetModuleHandleW(std::ptr::null());
@@ -1346,6 +1367,20 @@ fn main() {
 
         ShowWindow(main, SW_SHOWMAXIMIZED);
         UpdateWindow(main);
+
+        // The update check talks to GitHub on a worker thread and reports back
+        // with WM_APP_UPDATE, so a slow network cannot hold up the window.
+        let main_ptr = main as usize;
+        std::thread::spawn(move || match latest_release_tag() {
+            Some(tag) => {
+                log_line(&format!("Обновление: последний релиз {}", tag));
+                if let Ok(mut g) = UPDATE_TAG.lock() {
+                    *g = Some(tag);
+                }
+                PostMessageW(main_ptr as HWND, WM_APP_UPDATE, 0, 0);
+            }
+            None => log_line("Обновление: нет ответа от GitHub"),
+        });
 
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
