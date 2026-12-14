@@ -30,6 +30,7 @@ pub const IDC_BTN_BASE: i32 = 1100;
 pub const IDC_REP_SEL: i32 = IDC_BTN_BASE;
 pub const IDC_REP_ALL: i32 = IDC_BTN_BASE + 1;
 pub const IDC_IMP_REPORTS: i32 = IDC_BTN_BASE + 2;
+pub const IDC_IMP_SEL_REPORT: i32 = IDC_BTN_BASE + 15;
 pub const IDC_PING_SEL: i32 = IDC_BTN_BASE + 3;
 pub const IDC_PING_ALL: i32 = IDC_BTN_BASE + 4;
 pub const IDC_UPTIME: i32 = IDC_BTN_BASE + 5;
@@ -74,6 +75,7 @@ pub const IDT_AUTO: usize = 1;
 pub const IDT_PROG: usize = 2;
 pub const WM_APP_AUTO_DONE: u32 = WM_APP + 1;
 pub const WM_APP_UPDATE: u32 = WM_APP + 2;
+pub const WM_APP_REF: u32 = WM_APP + 3;
 
 pub struct JobShared {
     pub names: Vec<String>,

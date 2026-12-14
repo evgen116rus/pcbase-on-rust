@@ -9,6 +9,7 @@ mod dialogs;
 mod io;
 mod report;
 mod sysinfo;
+mod updatedb;
 
 use std::sync::atomic::Ordering;
 
@@ -19,7 +20,6 @@ use windows_sys::Win32::UI::Controls::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
-use windows_sys::Win32::System::Diagnostics::Debug::MessageBeep;
 
 const SS_LEFT: u32 = 0;
 const SS_CENTERIMAGE: u32 = 0x200;
@@ -497,9 +497,9 @@ fn layout(h: HWND) {
                 SetWindowPos(w, std::ptr::null_mut(), x, yy, cw, ch, SWP_NOZORDER);
             }
         };
-        let b1 = [IDC_REP_SEL, IDC_REP_ALL, IDC_IMP_REPORTS, IDC_PING_SEL, IDC_PING_ALL, IDC_UPTIME, IDC_AD];
+        let b1 = [IDC_REP_SEL, IDC_REP_ALL, IDC_IMP_SEL_REPORT, IDC_IMP_REPORTS, IDC_PING_SEL, IDC_PING_ALL, IDC_UPTIME, IDC_AD];
         let avail = width - pad * 2 - 200;
-        let bw = (avail - 6 * 4) / 7;
+        let bw = (avail - 7 * 4) / 8;
         for (i, id) in b1.iter().enumerate() {
             place(GetDlgItem(h, *id), pad + i as i32 * (bw + 4), y, bw, 26);
         }
@@ -829,7 +829,6 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: usize, l: isize) -> isiz
         }
         WM_COMMAND => {
             if app().busy {
-                MessageBeep(MB_ICONASTERISK);
                 return 0;
             }
             let id = loword(w) as i32;
@@ -844,6 +843,10 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: usize, l: isize) -> isiz
                 }
                 IDC_REP_ALL => {
                     actions::run_reports(true);
+                    return 0;
+                }
+                IDC_IMP_SEL_REPORT => {
+                    actions::import_selected_report();
                     return 0;
                 }
                 IDC_IMP_REPORTS => {
@@ -966,6 +969,28 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: usize, l: isize) -> isiz
             }
             DefWindowProcW(h, m, w, l)
         }
+        WM_APP_REF => {
+            let res = updatedb::REF_RESULT.lock().ok().and_then(|mut g| g.take());
+            if let Some((which, data)) = res {
+                let title = updatedb::title_of(which);
+                status(&format!("{}: запись базы…", title));
+                match data.and_then(|d| updatedb::apply_reference(which, &d)) {
+                    Ok((_rows, changed)) => {
+                        db_reference_clear_cache();
+                        let info = db_reference_info(which);
+                        status(&format!("{}: {}", title, info));
+                        let msg = format!("{}\nЗаписей: {}\nИзменено: {}", title, info, changed);
+                        show_message(&msg, title, MB_ICONINFORMATION);
+                    }
+                    Err(e) => {
+                        log_error(title, &e);
+                        show_message(&format!("{}\n{}", title, e), title, MB_ICONWARNING);
+                    }
+                }
+                actions::end_busy();
+            }
+            0
+        }
         WM_APP_UPDATE => {
             let tag = UPDATE_TAG.lock().ok().and_then(|g| g.clone());
             if let Some(tag) = tag {
@@ -1007,11 +1032,12 @@ fn create_controls(h: HWND) {
         make_button(h, IDC_SETTINGS, "Настройки");
         make_button(h, IDC_SETS, "Наборы");
 
-        let b1 = [IDC_REP_SEL, IDC_REP_ALL, IDC_IMP_REPORTS, IDC_PING_SEL, IDC_PING_ALL, IDC_UPTIME, IDC_AD];
+        let b1 = [IDC_REP_SEL, IDC_REP_ALL, IDC_IMP_SEL_REPORT, IDC_IMP_REPORTS, IDC_PING_SEL, IDC_PING_ALL, IDC_UPTIME, IDC_AD];
         let t1 = [
             "Репорт для выбранных",
             "Репорт для всех",
-            "Импорт репортов",
+            "Импорт репорта выбранного ПК",
+            "Импорт всех репортов",
             "Пинг выбранных",
             "Пинг всех",
             "Время работы ПК",
@@ -1367,6 +1393,10 @@ fn main() {
 
         ShowWindow(main, SW_SHOWMAXIMIZED);
         UpdateWindow(main);
+
+        if app().set.startup_check {
+            actions::start_auto_check();
+        }
 
         // The update check talks to GitHub on a worker thread and reports back
         // with WM_APP_UPDATE, so a slow network cannot hold up the window.

@@ -137,8 +137,8 @@ fn looks_like_ipv4(s: &str) -> bool {
 
 pub fn report_name_from_file(path: &Path) -> String {
     let mut name = file_name_of(path);
-    if name.starts_with("report_") {
-        name = name[7..].to_string();
+    if lower_text(&name).starts_with("report") {
+        name = name[6..].trim_start_matches(['_', ' ']).to_string();
     }
     if let Some(dot) = name.rfind('.') {
         name = name[..dot].to_string();
@@ -507,10 +507,25 @@ pub fn parse_report_file(path: &Path, row: &mut Row) -> Result<(), String> {
         if rep.lines[i].label != "Имя монитора" {
             continue;
         }
-        let mon = rep.lines[i].value.clone();
-        if mon.is_empty() {
+        let raw_mon = rep.lines[i].value.clone();
+        if raw_mon.is_empty() {
             continue;
         }
+        // AIDA64 wraps unknown monitors as "Generic Monitor (MODEL) [NoDB]".
+        // Strip that wrapper so we store and look up the actual model code.
+        let mon = {
+            let s = trim(&raw_mon);
+            let nodb = s.to_ascii_uppercase().ends_with("[NODB]");
+            if nodb {
+                let s2 = trim(&s[..s.len() - 6]);
+                if let (Some(op), Some(cp)) = (s2.rfind('('), s2.rfind(')')) {
+                    if op < cp {
+                        let inner = trim(&s2[op + 1..cp]);
+                        if !inner.is_empty() { inner } else { s }
+                    } else { s }
+                } else { s }
+            } else { s }
+        };
         let mut diag = String::new();
         let mut max_area = String::new();
         let mut sn = String::new();
@@ -673,16 +688,22 @@ pub fn find_report_for_pc(dir: &Path, pc_name: &str, stored_file: &str) -> Optio
     if !dir_exists(dir) {
         return None;
     }
-    let pattern = format!("report_{}_", pc_name);
+    // AIDA64 writes report_<PC>_<date>.txt, older files use "Report <PC>.txt".
+    // Match without case and allow '_' or ' ' after the PC name, so a file
+    // without a date suffix (report_<PC>.txt) is found too.
+    let pc = lower_text(&trim(pc_name));
     let mut best: Option<(String, std::path::PathBuf)> = None;
     if let Ok(rd) = std::fs::read_dir(dir) {
         for e in rd.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
-            if !name.starts_with(&pattern) {
+            let lower = lower_text(&name);
+            if !lower.ends_with(".txt") {
                 continue;
             }
-            let lower = lower_ascii(&name);
-            if !lower.ends_with(".txt") {
+            let Some(rest) = lower.strip_prefix("report") else { continue };
+            let Some(rest) = rest.strip_prefix(['_', ' ']) else { continue };
+            let Some(rest) = rest.strip_prefix(&pc) else { continue };
+            if !rest.is_empty() && !rest.starts_with(['_', ' ', '.']) {
                 continue;
             }
             let p = e.path();

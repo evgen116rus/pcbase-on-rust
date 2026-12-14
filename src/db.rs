@@ -497,16 +497,29 @@ pub fn db_lookup_monitor(model: &str) -> Option<(String, String)> {
         }
         let mut best_name = String::new();
         let mut best_diag = String::new();
-        let mut best_len = 0;
+        let mut best_len = 0usize;
+        let mut best_has_digit = false;
         if let Some(cache) = c.as_ref() {
             for r in cache {
                 if r.norm.len() < 3 {
                     continue;
                 }
-                if r.norm.len() > best_len && norm.contains(&r.norm) {
+                if !norm.contains(&r.norm) {
+                    continue;
+                }
+                let has_digit = r.norm.chars().any(|c| c.is_ascii_digit());
+                // Prefer entries with digits (model-specific) over digit-free
+                // entries (brand-only). Among same digit-class, prefer longer.
+                let better = if has_digit == best_has_digit {
+                    r.norm.len() > best_len
+                } else {
+                    has_digit && !best_has_digit
+                };
+                if better {
                     best_name = r.value.clone();
                     best_diag = r.value2.clone();
                     best_len = r.norm.len();
+                    best_has_digit = has_digit;
                 }
             }
         }
@@ -516,6 +529,12 @@ pub fn db_lookup_monitor(model: &str) -> Option<(String, String)> {
             Some((best_name, best_diag))
         }
     })
+}
+
+pub fn db_reference_clear_cache() {
+    SOCK_CACHE.with(|c| *c.borrow_mut() = None);
+    MON_CACHE.with(|c| *c.borrow_mut() = None);
+    DRIVE_CACHE.with(|c| *c.borrow_mut() = None);
 }
 
 fn load_drives() -> Vec<RefRow> {

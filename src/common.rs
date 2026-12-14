@@ -464,6 +464,7 @@ pub fn log_error(what: &str, text: &str) {
 
 pub static UPDATE_TAG: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
+
 // "1.3.2" is newer than "1.3.1".
 fn version_parts(s: &str) -> Vec<u32> {
     s.trim_start_matches('v')
@@ -483,6 +484,103 @@ pub fn version_newer(remote: &str, current: &str) -> bool {
         }
     }
     false
+}
+
+// Downloads a URL over WinHTTP. Follows redirects and returns the body.
+pub fn http_get(url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
+    let (secure, host, port, path) = split_url(url)?;
+    unsafe {
+        let agent = wz("pcbase");
+        let session = WinHttpOpen(agent.as_ptr(), 0, std::ptr::null(), std::ptr::null(), 0);
+        if session.is_null() {
+            return Err("WinHttpOpen не удался".to_string());
+        }
+        WinHttpSetTimeouts(session, 5000, 5000, 10000, 30000);
+        let host_w = wz(&host);
+        let conn = WinHttpConnect(session, host_w.as_ptr(), port, 0);
+        if conn.is_null() {
+            WinHttpCloseHandle(session);
+            return Err(format!("нет соединения с {}", host));
+        }
+        let verb = wz("GET");
+        let path_w = wz(&path);
+        let flags: u32 = if secure { 0x0080_0000 } else { 0 };
+        let req = WinHttpOpenRequest(
+            conn,
+            verb.as_ptr(),
+            path_w.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null(),
+            flags,
+        );
+        let mut res: Result<Vec<u8>, String> = Err("WinHttpOpenRequest не удался".to_string());
+        if !req.is_null() {
+            let policy: u32 = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
+            WinHttpSetOption(req, WINHTTP_OPTION_REDIRECT_POLICY, &policy as *const u32 as *const _, 4);
+            let headers = wz("User-Agent: pcbase (Windows)\r\n");
+            if WinHttpSendRequest(req, headers.as_ptr(), u32::MAX, std::ptr::null(), 0, 0, 0) == 0
+                || WinHttpReceiveResponse(req, std::ptr::null_mut()) == 0
+            {
+                res = Err("сервер не ответил".to_string());
+            } else {
+                let mut code: u32 = 0;
+                let mut len: u32 = 4;
+                WinHttpQueryHeaders(
+                    req,
+                    WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                    std::ptr::null(),
+                    &mut code as *mut u32 as *mut _,
+                    &mut len,
+                    std::ptr::null_mut(),
+                );
+                if code != 200 {
+                    res = Err(format!("ответ HTTP {}", code));
+                } else {
+                    let mut body: Vec<u8> = Vec::new();
+                    loop {
+                        let mut avail: u32 = 0;
+                        if WinHttpQueryDataAvailable(req, &mut avail) == 0 || avail == 0 {
+                            break;
+                        }
+                        let want = (avail as usize).min(max_bytes.saturating_sub(body.len()));
+                        if want == 0 {
+                            break;
+                        }
+                        let mut buf = vec![0u8; want];
+                        let mut got: u32 = 0;
+                        if WinHttpReadData(req, buf.as_mut_ptr() as *mut _, want as u32, &mut got) == 0 || got == 0 {
+                            break;
+                        }
+                        body.extend_from_slice(&buf[..got as usize]);
+                    }
+                    res = if body.is_empty() { Err("пустой ответ".to_string()) } else { Ok(body) };
+                }
+            }
+            WinHttpCloseHandle(req);
+        }
+        WinHttpCloseHandle(conn);
+        WinHttpCloseHandle(session);
+        res
+    }
+}
+
+fn split_url(url: &str) -> Result<(bool, String, u16, String), String> {
+    let (secure, rest) = if let Some(r) = url.strip_prefix("https://") {
+        (true, r)
+    } else if let Some(r) = url.strip_prefix("http://") {
+        (false, r)
+    } else {
+        return Err(format!("неверная ссылка {}", url));
+    };
+    let (host, path) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, "/"),
+    };
+    if host.is_empty() {
+        return Err(format!("неверная ссылка {}", url));
+    }
+    Ok((secure, host.to_string(), if secure { 443 } else { 80 }, path.to_string()))
 }
 
 // Reads the tag name of the latest GitHub release. Runs on a worker thread.
@@ -588,6 +686,7 @@ pub struct Settings {
     pub theme: i32,
     pub show_console: bool,
     pub auto_check: bool,
+    pub startup_check: bool,
     pub win_rect: (i32, i32, i32, i32),
     pub has_rect: bool,
     pub cols: Vec<i32>,
@@ -604,6 +703,7 @@ impl Default for Settings {
             theme: 0,
             show_console: false,
             auto_check: true,
+            startup_check: true,
             win_rect: (0, 0, 0, 0),
             has_rect: false,
             cols: Vec::new(),
@@ -640,6 +740,7 @@ impl Settings {
         self.theme = get("theme", "0").trim().parse().unwrap_or(0);
         self.show_console = get("console", "0").trim().parse::<i32>().unwrap_or(0) != 0;
         self.auto_check = get("auto", "1").trim().parse::<i32>().unwrap_or(1) != 0;
+        self.startup_check = get("startupCheck", "1").trim().parse::<i32>().unwrap_or(1) != 0;
         self.has_rect = get("maximized", "0").trim().parse::<i32>().unwrap_or(0) != 0;
         self.win_rect.0 = get("x", "0").trim().parse().unwrap_or(0);
         self.win_rect.1 = get("y", "0").trim().parse().unwrap_or(0);
@@ -672,6 +773,7 @@ impl Settings {
             ("theme".into(), self.theme.to_string()),
             ("console".into(), if self.show_console { "1" } else { "0" }.into()),
             ("auto".into(), if self.auto_check { "1" } else { "0" }.into()),
+            ("startupCheck".into(), if self.startup_check { "1" } else { "0" }.into()),
             ("maximized".into(), if self.has_rect { "1" } else { "0" }.into()),
         ];
         if self.has_rect {

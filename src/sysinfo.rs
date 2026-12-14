@@ -50,8 +50,10 @@ pub fn uptime_of_host(host: &str) -> String {
     }
     let cmd = format!(
         "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"\
+         [Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); \
          $ErrorActionPreference='Stop'; $remotePC='{}'; \
-         ((Get-Date) - (Get-CimInstance Win32_OperatingSystem -ComputerName $remotePC).LastBootupTime).ToString()\"",
+         $os=Get-WmiObject Win32_OperatingSystem -ComputerName $remotePC; \
+         ((Get-Date)-$os.ConvertToDateTime($os.LastBootupTime)).ToString()\"",
         host
     );
     let (out, code) = run_process(&cmd, false, 45000, None);

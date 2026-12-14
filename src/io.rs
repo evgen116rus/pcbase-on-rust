@@ -2,6 +2,7 @@
 #![allow(dead_code)]
 
 use std::collections::BTreeMap;
+use std::io::Read;
 use std::path::Path;
 
 use crate::common::*;
@@ -243,12 +244,22 @@ fn zip_read_stored(zip: &[u8]) -> Option<BTreeMap<String, Vec<u8>>> {
         let clen = get16(zip, p + 32) as usize;
         let local_off = get32(zip, p + 42) as usize;
         let name = String::from_utf8_lossy(zip.get(p + 46..p + 46 + nlen)?).into_owned();
-        if method == 0 && local_off + 30 <= zip.len() {
+        if local_off + 30 <= zip.len() {
             let lnlen = get16(zip, local_off + 26) as usize;
             let lelen = get16(zip, local_off + 28) as usize;
             let data_off = local_off + 30 + lnlen + lelen;
             if data_off + csize <= zip.len() {
-                out.insert(name, zip[data_off..data_off + csize].to_vec());
+                let compressed = &zip[data_off..data_off + csize];
+                let decompressed = match method {
+                    0 => compressed.to_vec(),
+                    8 => {
+                        let mut dec = flate2::read::DeflateDecoder::new(compressed);
+                        let mut buf = Vec::new();
+                        if dec.read_to_end(&mut buf).is_ok() { buf } else { p += 46 + nlen + elen + clen; continue; }
+                    }
+                    _ => { p += 46 + nlen + elen + clen; continue; }
+                };
+                out.insert(name, decompressed);
             }
         }
         p += 46 + nlen + elen + clen;
@@ -463,7 +474,7 @@ fn apply_grid(grid: &[Vec<String>], out: &mut Vec<Row>) {
             }
             m.push(c);
         }
-        if matched >= 3 {
+        if matched >= 3 || (matched >= 1 && m.iter().any(|c| *c == Some(COL_NAME))) {
             header_row = Some(r);
             map = m;
             break;

@@ -10,7 +10,6 @@ use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::InvalidateRect;
 use windows_sys::Win32::UI::Controls::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
-use windows_sys::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows_sys::Win32::UI::Controls::Dialogs::*;
 use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -468,18 +467,20 @@ pub unsafe fn import_reports_from_dir() {
     let mut files: Vec<std::path::PathBuf> = Vec::new();
     if let Ok(rd) = std::fs::read_dir(&dir) {
         for e in rd.flatten() {
-            let name = lower_ascii(&e.file_name().to_string_lossy());
-            if name.starts_with("report_") && name.ends_with(".txt") {
+            let name = lower_text(&e.file_name().to_string_lossy());
+            if (name.starts_with("report_") || name.starts_with("report ")) && name.ends_with(".txt") {
                 files.push(e.path());
             }
         }
     }
+    files.sort();
     if files.is_empty() {
-        show_message("В папке репортов нет файлов report_*.txt", "Импорт репортов", MB_ICONINFORMATION);
+        show_message(&format!("В папке репортов «{}» нет файлов report*.txt. Папка задаётся в настройках.", dir.display()), "Импорт репортов", MB_ICONINFORMATION);
         end_busy();
         return;
     }
     let mut count = 0;
+    let mut failed: Vec<String> = Vec::new();
     progress_show(true);
     progress_set(0, files.len() as i32, "Импорт репортов");
     for (k, f) in files.iter().enumerate() {
@@ -487,14 +488,53 @@ pub unsafe fn import_reports_from_dir() {
         if report::parse_report_file(f, &mut probe).is_ok() {
             import_report(f);
             count += 1;
+        } else {
+            failed.push(file_name_of(f));
         }
         progress_set((k + 1) as i32, files.len() as i32, "Импорт репортов");
     }
     progress_show(false);
     reload_all();
     status(&format!("Импортировано репортов: {}", count));
-    show_message(&format!("Импортировано отчётов: {}", count), "Импорт репортов", MB_ICONINFORMATION);
+    let mut msg = format!("Импортировано отчётов: {}", count);
+    if !failed.is_empty() {
+        msg.push_str(&format!("\nНе прочитано файлов: {}\n{}", failed.len(), failed.join("\n")));
+    }
+    show_message(&msg, "Импорт репортов", MB_ICONINFORMATION);
     end_busy();
+}
+
+pub unsafe fn import_selected_report() {
+    if !begin_busy() {
+        return;
+    }
+    let idx = selected_row();
+    if idx < 0 {
+        show_message("Выберите строку в таблице", "Импорт репорта", MB_ICONINFORMATION);
+        end_busy();
+        return;
+    }
+    let a = app();
+    let name = a.rows[idx as usize][COL_NAME].clone();
+    let file = a.rows[idx as usize][COL_FILE].clone();
+    let dir = report_dir();
+    let path = report::find_report_for_pc(&dir, &name, &file);
+    match path {
+        None => {
+            show_message(
+                &format!("Репорт для «{}» не найден в папке репортов", name),
+                "Импорт репорта",
+                MB_ICONINFORMATION,
+            );
+            end_busy();
+        }
+        Some(p) => {
+            import_report(&p);
+            reload_all();
+            status(&format!("Репорт «{}» импортирован", name));
+            end_busy();
+        }
+    }
 }
 
 pub unsafe fn save_fields() {
@@ -683,7 +723,6 @@ pub unsafe fn begin_busy() -> bool {
         return false;
     }
     a.busy = true;
-    MessageBeep(MB_ICONASTERISK);
     true
 }
 
@@ -789,9 +828,10 @@ pub unsafe fn stop_check_job() {
     let a = app();
     KillTimer(a.main, IDT_PROG);
     if let Some(job) = a.job.take() {
-        for t in job.threads {
-            let _ = t.join();
-        }
+        // Drop threads without joining — workers hold Arc<JobShared> and finish
+        // independently; joining them here would block the UI thread for up to
+        // the full per-host timeout (ping: 8 s, uptime: 45 s).
+        drop(job.threads);
         let total = job.shared.total;
         let online = job.shared.online.load(Ordering::SeqCst);
         let uptime_count = job.shared.uptime_count.load(Ordering::SeqCst);
@@ -809,7 +849,8 @@ pub unsafe fn stop_check_job() {
     } else {
         progress_show(false);
     }
-    InvalidateRect(a.list, std::ptr::null(), 1);
+    let sel = selected_row();
+    refresh_list_keep_selection(sel);
 }
 
 pub unsafe fn job_tick() {
@@ -1119,10 +1160,20 @@ pub unsafe fn do_export() {
 }
 
 pub unsafe fn refresh_reference(which: i32, title: &str) {
-    let n = db_refresh_reference(which);
-    let info = db_reference_info(which);
-    let msg = format!("{}\nЗаписей: {}\nИзменено: {}", title, info, n);
-    show_message(&msg, title, MB_ICONINFORMATION);
+    if !begin_busy() {
+        return;
+    }
+    let main = app().main as usize;
+    let title = title.to_string();
+    // The download runs on a worker thread, the window only shows the result.
+    status(&format!("{}: загрузка из интернета…", title));
+    thread::spawn(move || {
+        let res = crate::updatedb::download_reference(which);
+        if let Ok(mut g) = crate::updatedb::REF_RESULT.lock() {
+            *g = Some((which, res));
+        }
+        PostMessageW(main as HWND, WM_APP_REF, 0, 0);
+    });
 }
 
 pub unsafe fn run_reports(all: bool) {
